@@ -89,23 +89,52 @@ def recent_failure(version, recipe):
     return False
 
 
-def plan(recipe):
+def version_key(tag):
+    require(re.fullmatch(TAG, tag), "Unexpected version format")
+    return tuple(map(int, tag[1:].split(".")))
+
+
+def choose(recipe):
+    # Never delay a new official stable build for an older or broken version.
     latest = api("releases/latest", official=True)
     version = latest["tag_name"]
     require(re.fullmatch(TAG, version) and latest["published_at"] and not latest["draft"]
             and not latest["prerelease"] and latest["html_url"] ==
             f"https://github.com/{OFFICIAL}/releases/tag/{version}", "Expected an official stable release")
-    if exists("minimal-" + version):
-        print("Already published", version)
-        build = "no"
-    elif recent_failure(version, recipe):
-        print("Recent failure for this release. Retry manually or wait for the cooldown.")
-        build = "no"
-    else:
+    require(version_key(version) >= (0, 8, 9), "Unsupported upstream release")
+    if not exists("minimal-" + version) and not recent_failure(version, recipe):
         print("New stable release", version)
-        build = "yes"
+        return version
+
+    # The client requests its installed version exactly. Recover an intermediate
+    # stable release if multiple updates landed between two scheduled runs.
+    recent = api("releases?per_page=30", official=True)
+    candidates = set()
+    for row in recent:
+        tag = row["tag_name"]
+        if (row["draft"] or row["prerelease"] or not row["published_at"] or
+                not re.fullmatch(TAG, tag) or
+                row["html_url"] != f"https://github.com/{OFFICIAL}/releases/tag/{tag}"):
+            continue
+        if (0, 8, 9) <= version_key(tag) < version_key(version):
+            candidates.add(tag)
+    if candidates:
+        done = {r["tag_name"] for r in api("releases?per_page=50")
+                if r["published_at"] and not r["draft"] and not r["prerelease"]}
+        for tag in sorted(candidates, key=version_key, reverse=True):
+            key = "minimal-" + tag
+            if key not in done and not exists(key) and not recent_failure(tag, recipe):
+                print("Missing intermediate release", tag)
+                return tag
+    print("No pending stable builds available", version)
+    return None
+
+
+def plan(recipe):
+    version = choose(recipe)
+    build = "yes" if version else "no"
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        print("build=" + build, "version=" + version, sep="\n", file=out)
+        print("build=" + build, "version=" + (version or ""), sep="\n", file=out)
 
 
 def files(version, commit, expected):
@@ -166,7 +195,10 @@ def publish(recipe):
             and {a["name"] for a in current["assets"]} == set(payload), "Draft metadata changed")
     for asset in current["assets"]:
         check_asset(asset, asset["name"], payload[asset["name"]])
-    release = api(path, "PATCH", fields={"draft": False})
+    # Filling an older gap must not displace a newer release on GitHub.
+    previous = api("releases/latest", missing=True)
+    newest = previous is None or version_key(version) > version_key(previous["tag_name"].removeprefix("minimal-"))
+    release = api(path, "PATCH", fields={"draft": False, "make_latest": "true" if newest else "false"})
     require(not release["draft"] and release["tag_name"] == tag and release["body"] == body
             and release["author"]["login"] == BOT and release["target_commitish"] == recipe,
             "Published release metadata mismatch")

@@ -15,6 +15,11 @@ The release workflow checks for stable WinRust versions every four hours.
 It resolves a published tag, checks out the corresponding commit, applies
 the Minimal changes, runs the Windows UI checks and prepares a release.
 The publishing job runs separately from the read-only build job.
+If several stable versions arrive between checks, the newest one gets priority.
+Later checks look for missing stable versions among the 30 most recent upstream
+releases, starting at v0.8.9, and fill one gap at a time. This also covers
+computers that installed an intermediate release. A failed build never replaces
+the working copy on a computer.
 
 The updater is part of the Windows file manager. It reads the local WinRust
 version and plugin markers, then checks for a matching public release when
