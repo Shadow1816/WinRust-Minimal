@@ -1,0 +1,129 @@
+name: WinRust Minimal releases
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '37 */4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: winrust-minimal-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'Shadow1816/WinRust-Minimal' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.latest.outputs.build }}
+      version: ${{ steps.release.outputs.version }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - name: Fetch release scripts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check latest stable WinRust and existing releases
+        id: latest
+        run: python3 -I -B local4/publish.py plan
+        env:
+          GH_READ: ${{ github.token }}
+      - name: Pin the exact upstream release commit
+        if: steps.latest.outputs.build == 'yes'
+        id: release
+        run: python3 -I -B local4/resolve.py resolve
+        env:
+          GH_READ: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.latest.outputs.version }}
+
+  build:
+    name: Build Minimal ${{ needs.plan.outputs.version }}
+    needs: plan
+    if: needs.plan.outputs.build == 'yes'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      PINNED_COMMIT: ${{ needs.plan.outputs.commit }}
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+      artifact: minimal-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Fetch the Minimal profile and tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch WinRust from its confirmed release
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: HuhDept/WinRust
+          ref: ${{ needs.plan.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+      - name: Verify the checkout and apply the Minimal profile
+        run: python -I -B local4/resolve.py patch
+      - name: Compile the Windows x64 file manager
+        working-directory: upstream
+        run: cargo build --locked --release -p rust-explorer --bin rust-explorer
+      - name: Test toolbar geometry and two real folder profiles
+        run: python -I -B local4/resolve.py verify
+      - name: Test the built-in updater and replacement of a running EXE
+        shell: pwsh
+        working-directory: upstream
+        run: |
+          $env:QA_IMAGE = (Resolve-Path target/release/rust-explorer.exe).Path
+          $out = & cargo test --locked --release -p rust-explorer --bin rust-explorer embedded:: -- --test-threads=1 --nocapture
+          $out
+          if ($LASTEXITCODE -or -not ($out -match 'test result: ok\. [1-9][0-9]* passed; 0 failed;')) { throw 'Embedded tests failed or were missing' }
+      - name: Check that the tested executable was unchanged
+        id: digest
+        shell: pwsh
+        run: |
+          $sha = (Get-FileHash -Algorithm SHA256 checked/rust-explorer.exe).Hash.ToLowerInvariant()
+          if ($sha -ne (Get-FileHash -Algorithm SHA256 upstream/target/release/rust-explorer.exe).Hash) { throw 'Executable changed during validation' }
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+      - name: Keep only the checked payload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: minimal-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            checked/rust-explorer.exe
+            checked/manifest.json
+            checked/LICENSE-MIT
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    if: needs.build.result == 'success' && github.repository == 'Shadow1816/WinRust-Minimal' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Fetch the trusted publisher at the exact recipe commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the payload as data only
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: checked
+      - name: Validate the payload and publish a complete release
+        run: python3 -I -B local4/publish.py publish
+        env:
+          GH_WRITE: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          PINNED_COMMIT: ${{ needs.plan.outputs.commit }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
