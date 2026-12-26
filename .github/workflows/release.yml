@@ -23,6 +23,7 @@ jobs:
       build: ${{ steps.latest.outputs.build }}
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
+      receipt: ${{ steps.audit.outputs.receipt }}
     steps:
       - name: Fetch release scripts
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -40,6 +41,39 @@ jobs:
         env:
           GH_READ: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.latest.outputs.version }}
+      - name: Test the audit interval and verify the current public payload when due
+        if: steps.latest.outputs.build == 'no'
+        id: audit
+        env:
+          GH_READ: ${{ github.token }}
+        run: |
+          python3 -I -B local4/test_maintenance.py
+          python3 -I -B local4/maintenance.py
+
+  record:
+    needs: plan
+    if: needs.plan.outputs.build == 'no' && needs.plan.outputs.receipt != '' && github.repository == 'Shadow1816/WinRust-Minimal' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+      - name: Record only the verified Minimal release metadata
+        env:
+          RECEIPT: ${{ needs.plan.outputs.receipt }}
+        run: |
+          set -euo pipefail
+          file=local4/verified-release.json
+          test ! -L "$file"
+          printf '%s\n' "$RECEIPT" | jq -eS 'select(type == "object" and (keys == ["build_run","checked_utc","recipe","sha256","size","upstream_commit","version"]))' > "$file"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$file"
+          git commit -m 'Record the verified Minimal release and download checksum' -- "$file"
+          git push origin HEAD:refs/heads/main
 
   build:
     name: Build Minimal ${{ needs.plan.outputs.version }}

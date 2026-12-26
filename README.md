@@ -31,6 +31,17 @@ Press **Ctrl+Shift+F12** in an installed Minimal folder window for update
 settings or rollback. The standalone EXE in Releases is the payload for
 the updater. It does not configure Windows folder associations by itself.
 
+## Release verification
+
+On the next idle check after a release, and every 28 days while the version
+stays unchanged, the workflow downloads the current public EXE anonymously.
+It verifies the upstream tag, publisher, asset URL, size and SHA-256 without
+running the download. A separate job records the result in
+[`local4/verified-release.json`](local4/verified-release.json). This keeps
+the public repository active during long gaps between WinRust releases.
+A failed download leaves the prior record intact for the next check.
+No data from installed computers is collected.
+
 ## Source
 
 The upstream project supplies the folder manager and its MIT license.
