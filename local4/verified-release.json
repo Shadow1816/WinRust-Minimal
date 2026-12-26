@@ -1,0 +1,9 @@
+{
+  "build_run": 51947884016,
+  "checked_utc": "2026-12-26T12:35:06+00:00",
+  "recipe": "05aafde769b54ee5221db685f5ea71fa305ad4fd",
+  "sha256": "e0b143312cc1dee58abb751a101cebd1fbed56fe36897b07f95b4e83877da1c6",
+  "size": 4514304,
+  "upstream_commit": "b2ee254914cfebaad4c1947e008626592fca28b8",
+  "version": "v0.9.0"
+}
