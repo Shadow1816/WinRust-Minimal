@@ -16,9 +16,20 @@ def patch():
     (out/'version.txt').write_text(os.environ['RELEASE_VERSION'],encoding='ascii')
     cargo=explorer/'Cargo.toml'
     change(cargo,'windows-sys = { version = "0.61.2", features = [','windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinHttp", ')
-    change(cargo,'[dependencies]\n','[dependencies]\nsha2 = "0.10.8"\nserde_json = "=1.0.145"\n')
     lock=Path('Cargo.lock')
     data=tomllib.loads(lock.read_text('utf8'))
+    # WinRust >= 0.9.0 already locks serde_json and its transitive dependencies.
+    # Reuse the locked crate unchanged. Only older releases need extra packages.
+    existing_json=[p for p in data['package'] if p['name']=='serde_json']
+    if existing_json:
+        import re
+        assert len(existing_json)==1
+        crate=existing_json[0]
+        assert crate['source']=='registry+https://github.com/rust-lang/crates.io-index'
+        assert re.fullmatch(r'1\.0\.[0-9]+',crate['version'])
+        assert re.fullmatch(r'[0-9a-f]{64}',crate['checksum'])
+    json_version=existing_json[0]['version'] if existing_json else '1.0.145'
+    change(cargo,'[dependencies]\n',f'[dependencies]\nsha2 = "0.10.8"\nserde_json = "={json_version}"\n')
     sha=[p for p in data['package'] if p['name']=='sha2' and p['version'].startswith("0.10.")]
     assert len(sha)==1
     key='sha2 '+sha[0]['version'] if len([p for p in data['package'] if p['name']=='sha2'])>1 else 'sha2'
@@ -32,7 +43,7 @@ def patch():
         ("serde_json","1.0.145","402a6f66d8c709116cf22f558eab210f5a50187f702eb4d7e5ef38d9a7f1c79c"),
     ]
     text=s.replace(part,part.replace('"sevenz-rust2",','"serde_json",\n "sevenz-rust2",\n "'+key+'",'))
-    for name,v,checksum in libs:
+    for name,v,checksum in ([] if existing_json else libs):
         old=[i for i in data['package'] if i['name']==name]
         if old:
             if name=='serde_json':
@@ -45,12 +56,13 @@ def patch():
     lock.write_text(text,'utf8',newline='\n')
     entry=src/'main.rs'
     change(entry,'fn main() {','mod embedded;\n\nfn main() {')
-    m='    winrust_common::crash::log_panics("rust-explorer");'
+    guard='    runtime_guard::install();' in entry.read_text('utf8')
+    m='    runtime_guard::install();' if guard else '    winrust_common::crash::log_panics("rust-explorer");'
     change(entry,m,m+'''
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--minimal-settings")) {
         return embedded::settings();
     }''')
-    a='        while winrust_common::msg::next(&mut msg) {'
+    a='        while runtime_guard::next_message(&mut msg) {' if guard else '        while winrust_common::msg::next(&mut msg) {'
     change(entry,a,'''        if !desktop && !bin && !browser.is_null() { embedded::start(); }
 '''+a+'''
             if msg.message == WM_KEYDOWN && msg.wParam == 0x7B && !browser.is_null()

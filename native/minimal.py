@@ -18,7 +18,9 @@ p = src / "list_draw.rs"
 s = p.read_text(encoding="utf-8")
 start = s.index("            // The Explorer list theme draws column lines")
 end = s.index("            if n == 0 {",start)
-assert "for k in 0..4" in s[start:end] and "clear_below_rows" not in s[start:end]
+dividers = s[start:end]
+assert ("for k in 0..4" in dividers or "for w in cw {" in dividers)
+assert "clear_below_rows" not in dividers and "cr.bottom), pal().line" in dividers
 p.write_text(s[:start]+s[end:],encoding="utf-8",newline="\n")
 print("No footer, no footer redraws, no dividers drawn across the file list.")
 # Remove exactly the eight file-operation buttons from WinRust's folder windows.
@@ -38,12 +40,30 @@ def patch_minimal_toolbar():
     for anchor in ("if l.new.right > l.new.left {", "for (i, r) in l.cmds.iter().enumerate() {"):
         require(paint, anchor)
     for anchor in ("(NEW, &l.new)", "for (i, r) in l.cmds.iter().enumerate() {",
-                   "let start = if can_new { new.right } else { reload.right } + sc(8);",
-                   "let pill = rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1);",
-                   "let new = if can_new { let l = reload.right + sc(6); rc(l, by0, l + new_button_w(), by1) } else { rc(0, 0, 0, 0) };"):
+                   "rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1)"):
         require(layout, anchor)
+    adaptive = "fn separate_address(" in layout
+    if adaptive:
+        boundary = "fn separate_address(cw: i32) -> bool { cw < sc(1100) }"
+        require(layout, boundary)
+        require(layout, "let start = new.right.max(left - gap) + sc(8);")
+        require(layout, "let new = if can_new && slots >= 9 {")
+        # With file commands removed, 8 navigation buttons, gaps and 120px
+        # for the address fit from 480px. Keep the extra row below that width.
+        layout = layout.replace(boundary, boundary.replace("1100", "480"))
+        test_boundary = "let boundary = sc(1100);"
+        require(tests, test_boundary)
+        require(tests, "for cw in [sc(520), sc(760), boundary - 1]")
+        tests = tests.replace(test_boundary, "let boundary = sc(480);").replace(
+            "for cw in [sc(520), sc(760), boundary - 1]", "for cw in [sc(240), sc(340), boundary - 1]")
+        commands = "let cmds: Vec<RECT> = if drives || slots < 8 {"
+        hidden_commands = "let cmds: Vec<RECT> = if !SHOW_FILE_COMMANDS || drives || slots < 8 {"
+    else:
+        require(layout, "let start = if can_new { new.right } else { reload.right } + sc(8);")
+        require(layout, "let new = if can_new { let l = reload.right + sc(6); rc(l, by0, l + new_button_w(), by1) } else { rc(0, 0, 0, 0) };")
+        commands = "let cmds: Vec<RECT> = if cw >= sc(900) && !drives {"
+        hidden_commands = "let cmds: Vec<RECT> = if SHOW_FILE_COMMANDS && cw >= sc(900) && !drives {"
     state = "    let (can_new, drives) = ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))));"
-    commands = "let cmds: Vec<RECT> = if cw >= sc(900) && !drives {"
     require(layout, state)
     require(layout, commands)
     layout = layout.replace(state, """    // Minimal: give the entire command area to the address editor.
@@ -51,7 +71,7 @@ def patch_minimal_toolbar():
     let (can_new, drives) = if SHOW_FILE_COMMANDS {
         ST.with(|s| s.try_borrow().map_or((false, false), |s| (can_create(&s.dir), this_pc(&s.dir))))
     } else { (false, false) };""")
-    layout = layout.replace(commands, "let cmds: Vec<RECT> = if SHOW_FILE_COMMANDS && cw >= sc(900) && !drives {")
+    layout = layout.replace(commands, hidden_commands)
     # Keep upstream tests in agreement with the minimalist layout.
     begin = "    fn new_button_sits_between_reload_and_the_command_buttons() {"
     end = '        assert_eq!((pc.new.left, pc.new.right), (0, 0), "no New button in This PC");\n    }'
@@ -95,8 +115,12 @@ patch_minimal_toolbar()
 src=src.parent
 change("folders.rs", "    *DEFAULT.get_or_init(|| (thumbs_marker().exists(), saved_thumb_size()))",
        "    *DEFAULT.get_or_init(|| (true, viewmode::SMALL))")
-change("folders.rs", "(f.sort.unwrap_or(default_sort), f.view.unwrap_or_else(default_view))",
-       "(f.sort.unwrap_or(default_sort), default_view())")
+if "resolve(&c.v, &c.index, dir, default_view())" in (src / "folders.rs").read_text("utf-8"):
+    change("folders.rs","resolve(&c.v, &c.index, dir, default_view())",
+           "(resolve(&c.v, &c.index, dir, default_view()).0, default_view())")
+else:
+    change("folders.rs", "(f.sort.unwrap_or(default_sort), f.view.unwrap_or_else(default_view))",
+           "(f.sort.unwrap_or(default_sort), default_view())")
 change("handlers/mod.rs", "            compact::set(compact_marker().exists());",
        "            compact::set(true);")
 # A previous stock window must not take over a Minimal open request when the
